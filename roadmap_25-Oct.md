@@ -8,11 +8,11 @@ Grounded in the tree at `e5fbb56`. Already shipped and not re-proposed: rooms + 
 2. **FCI/loan not gated** to `pending.kind` — a modified client can dump grain or borrow on any action (`server/index.js`). — done
 3. **`sellToFci` never `checkWin`** — warehouse cash can pass the crown silently. — done
 4. **XSS** — farmer names/diary interpolated with no escape (`playerCard`, `openTablesHtml`, `diaryRow`). — done
-5. **`readBody` unbounded**; **`x-forwarded-for` trusted**; CORS `*`; seat tokens in query + `rooms.json`. — body cap, `TRUST_PROXY`, `CORS_ORIGIN` done; seat tokens still in query + `rooms.json` (needs store work in sequence 3).
+5. **`readBody` unbounded**; **`x-forwarded-for` trusted**; CORS `*`; seat tokens in query + `rooms.json`. — done (body cap, `TRUST_PROXY`, `CORS_ORIGIN`; seat tokens use `hk-seat` / `X-Seat-Token` and disk keeps only an HMAC verifier).
 
 ## Suggested sequence
 
-1. Security + engine correctness (must-fix items 1–5). Small diffs, real fairness/exploit. — done except seat-token-at-rest (sequence 3).
+1. Security + engine correctness (must-fix items 1–5). Small diffs, real fairness/exploit. — done.
 2. Golden replays (`seed + actions → log/winner`) + HTTP tests for create/join/action/drain. — done
 3. Cap `state.log`, debounce `saveRooms`, tmp+rename `saveStats`. Drop CPU tokens from disk. — done
 4. Split `main.js` (~2244 lines, full `innerHTML` each render). — done (`chrome.js`, `board.js`, `lobby.js`, `hud.js`; `main.js` keeps session/bind/CPU).
@@ -73,7 +73,7 @@ Multi-replica, WebSockets, mid-game seat late-join. One Coolify replica + specta
 ### Ops
 
 - Visitor id is a client-chosen `localStorage` string; `GET /api/profile?visitor=` has no proof of possession. — done (HttpOnly HMAC `hk-vid`; query/body visitor ignored).
-- Seat tokens in query strings (EventSource) and in `data/rooms.json`. — query done (`hk-seat` cookie / `X-Seat-Token`); human tokens still in `rooms.json`.
+- Seat tokens in query strings (EventSource) and in `data/rooms.json`. — done (`hk-seat` cookie / `X-Seat-Token`; disk keeps only an HMAC verifier, resume proven by `test/restart.test.js`).
 - Passwords are unsalted SHA-256. CORS `*`. — passwords done (scrypt salt); CORS still env `CORS_ORIGIN` (default `*`).
 - `state.log` unbounded; every action `writeFileSync`s the whole room map. — done (`LOG_CAP` 200; debounce `saveRooms` 250ms + flush on drain).
 - CI smoke only curls `/api/health`. `vite preview` has no `/api` proxy. — done (preview shares the `/api` proxy; CI also `POST /api/create`).

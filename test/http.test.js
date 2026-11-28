@@ -192,7 +192,7 @@ test('locked table needs the password and stores a salted hash', async () => {
   assert.match(room.passHash, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{64}$/)
 })
 
-test('cpu seats persist without tokens and stats write atomically', async () => {
+test('seat secrets persist as hashes and stats write atomically', async () => {
   const created = await api('POST', '/api/create', { name: 'Host', visitor: 'persist-a' })
   assert.equal(created.status, 200)
   const code = created.json.code
@@ -211,7 +211,9 @@ test('cpu seats persist without tokens and stats write atomically', async () => 
   assert.ok(bot)
   assert.equal(bot.token, '')
   const human = room.players.find((p) => !p.cpu)
-  assert.ok(human.token)
+  assert.equal(human.token, undefined)
+  assert.match(human.tokenHash, /^[0-9a-f]{64}$/)
+  assert.notEqual(human.tokenHash, hostTok)
 
   const presence = await api('POST', '/api/presence', { playing: false })
   assert.equal(presence.status, 200)

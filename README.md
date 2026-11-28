@@ -395,13 +395,13 @@ The lobby shows a **Your record** panel: games, wins, win rate, best net worth, 
 
 ### Live sync (SSE)
 
-Actions stay on REST (`POST /api/action`). The client opens `GET /api/events?code=...` as an EventSource. The seat token is an HttpOnly `hk-seat` cookie (minted on create/join); session restore may send `X-Seat-Token` instead. Query `token` is ignored. The server pushes a `snapshot` event on every room change and a comment ping every 15 seconds. `GET /api/session` returns the current snapshot once (used on boot). If several rolls were missed while disconnected, the client queues landing pop-ups from the farm diary so dice and cash changes can be fast-forwarded.
+Actions stay on REST (`POST /api/action`). The client opens `GET /api/events?code=...` as an EventSource. The seat token is an HttpOnly `hk-seat` cookie (minted on create/join); session restore may send `X-Seat-Token` instead. Query `token` is ignored. The server pushes a `snapshot` event on every room change and a comment ping every 15 seconds. `GET /api/session` returns the current snapshot once (used on boot). If several rolls were missed while disconnected, the client queues landing pop-ups from the farm diary so dice and cash changes can be fast-forwarded. Raw seat tokens stay in memory only; `data/rooms.json` stores an HMAC-SHA256 verifier (`tokenHash`), so a restart resumes the seat from `hk-seat` / `hk-seat-CODE` / `X-Seat-Token` without ever writing the token to disk.
 
 Create is limited to 8 rooms per IP per 10 minutes; join/watch to 20. A started room can be watched by up to 12 spectators. Spectators cannot submit actions.
 
 Each online turn has a 90 second clock (`TURN_MS`, seconds). The timer covers the whole turn, not each click. If the seat does not finish in time, the server declines any pending prompt, logs the skip, and passes the turn. The sidebar shows a live countdown.
 
-On SIGTERM/SIGINT the server drains for up to 25 seconds (`DRAIN_MS`): no new rooms, no new joins except resume, no new starts. CPU seats finish the current turn. Then rooms are written to `data/rooms.json` and the process exits.
+On SIGTERM/SIGINT the server drains for up to 25 seconds (`DRAIN_MS`): no new rooms, no new joins except resume, no new starts. CPU seats finish the current turn. Then rooms are written to `data/rooms.json` (seat `tokenHash` verifiers, not raw tokens) and the process exits.
 
 JSON bodies are capped at 64 KB. Rate limits use `x-forwarded-for` when `TRUST_PROXY` is not `0` (Coolify sits behind a proxy). Create is 8 rooms per IP per 10 minutes; join/watch 20; gazette polish 30. Set `CORS_ORIGIN` to the Vercel origin in production; it defaults to `*` for local. Optional room passwords are salted scrypt (`scrypt$salt$hash`); unlocked tables stay empty. Visitor cookies are HMAC-signed (`VISITOR_SECRET`, or `data/visitor.secret`). Query/body `visitor` is ignored.
 
@@ -433,7 +433,7 @@ Base URL: `/api` (proxied to port 3001).
 | GET | `/api/profile` | cookie `hk-vid` | Per-device match history and stats (`games`, `wins`, `insolvencies`, `bestNet`, `recent[]`). Mints a signed cookie if missing. Empty for a new visitor. |
 | POST | `/api/presence` | `{ playing? }` + cookie | Heartbeat. Tracks online players and returns hall counters. |
 | POST | `/api/create` | `{ name, password?, preset? }` + cookie | Create a room. Optional password locks join/watch. Optional `preset` is `short` / `classic` / `long`. Returns a snapshot plus your `token`. |
-| POST | `/api/join` | `{ code, name, watch?, password?, token? }` + cookie | Join an unstarted room, or spectate a started one. Resume with `token` skips the password. |
+| POST | `/api/join` | `{ code, name, watch?, password?, token? }` + cookie | Join an unstarted room, or spectate a started one. Resume with `token` (or the `hk-seat` cookie) skips the password. |
 | POST | `/api/start` | `{ code, token }` | Host-only. Starts the game; requires at least 2 players. |
 | POST | `/api/kick` | `{ code, token, seat }` | Host-only, waiting room. Remove a farmer and compact seats. |
 | POST | `/api/host` | `{ code, token, seat }` | Host-only. Pass the gavel to another seated farmer. Humans only. |
@@ -482,7 +482,7 @@ Player tokens still use the Indian flag palette from `src/data.js`. The board it
 ## Notes and Limitations
 
 - Room state is kept in memory and also written to `data/rooms.json`, so a Coolify/VPS restart can restore open games. Mount `data/` as a volume. SIGTERM waits up to 25s (`DRAIN_MS`) for the current turn, then flushes. Finished rooms expire after 24 hours, waiting rooms after 6 hours, idle in-progress games after 48 hours.
-- Seat tokens live in `localStorage` on the device. Closing a tab, then opening the same origin or joining the same code, restores that farmer. Leave parks the seat; Forget / Play again drops it. There is no account login.
+- Seat tokens live in `localStorage` on the device, and resume rides the HttpOnly `hk-seat` cookie. Closing a tab, then opening the same origin or joining the same code, restores that farmer, including after a server restart (disk holds only a hashed verifier). Leave parks the seat; Forget / Play again drops it. There is no account login.
 - Designed for casual session play, not for high concurrency.
 - UI chrome, board tiles, crops, cards, weather, and diary display are English, Hindi, or Tamil. Engine diary `log.text` stays English for golden fixtures. Internal tile ids (`kisan`, `mandi`, `nabard`) stay in code only.
 - Hosts can seat computer farmers in an online waiting room (`POST /api/cpu`). The server plays those seats with the same personas as local vs computer. A computer cannot host.

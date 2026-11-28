@@ -217,6 +217,47 @@ function capRoomLog(state) {
   return state
 }
 
+function tokenDigest(tok) {
+  return crypto.createHmac('sha256', VISITOR_SECRET).update(String(tok)).digest('hex')
+}
+
+function legacyToken(p) {
+  const tok = String(p && p.token || '')
+  return /^[0-9a-f]{32}$/i.test(tok) ? tok.toLowerCase() : ''
+}
+
+function restoreSeatSecrets(p, cpu) {
+  if (cpu) return { token: token(), tokenHash: '' }
+  const tok = legacyToken(p)
+  const tokenHash = String(p && p.tokenHash || '') || (tok ? tokenDigest(tok) : '')
+  return { token: tok, tokenHash }
+}
+
+function persistTokenHash(p) {
+  if (!p || p.cpu) return ''
+  if (p.tokenHash) return String(p.tokenHash)
+  return p.token ? tokenDigest(p.token) : ''
+}
+
+function safeTokenEqual(a, b) {
+  const x = Buffer.from(String(a))
+  const y = Buffer.from(String(b))
+  if (!x.length || x.length !== y.length) return false
+  return crypto.timingSafeEqual(x, y)
+}
+
+function tokenMatches(p, tok) {
+  if (!p || !tok) return false
+  if (p.token && safeTokenEqual(p.token, tok)) return true
+  const stored = persistTokenHash(p)
+  return !!stored && safeTokenEqual(stored, tokenDigest(tok))
+}
+
+function claimToken(p, tok) {
+  if (p && tok && !p.token) p.token = tok
+  return p
+}
+
 function serializableRoom(room) {
   return {
     code: room.code,
@@ -225,19 +266,23 @@ function serializableRoom(room) {
     rollSeq: room.rollSeq,
     lastDice: room.lastDice,
     state: capRoomLog(room.state),
-    players: room.players.map((p) => ({
-      seat: p.seat,
-      name: p.name,
-      token: p.cpu ? '' : p.token,
-      seen: p.seen,
-      cpu: !!p.cpu,
-      persona: p.persona || null,
-      visitor: p.visitor || null
-    })),
+    players: room.players.map((p) => {
+      const row = {
+        seat: p.seat,
+        name: p.name,
+        seen: p.seen,
+        cpu: !!p.cpu,
+        persona: p.persona || null,
+        visitor: p.visitor || null
+      }
+      if (p.cpu) row.token = ''
+      else row.tokenHash = persistTokenHash(p)
+      return row
+    }),
     spectators: (room.spectators || []).map((p) => ({
       seat: -1,
       name: p.name,
-      token: p.token,
+      tokenHash: persistTokenHash(p),
       seen: p.seen,
       spectator: true
     })),
@@ -321,22 +366,30 @@ function loadRooms() {
         state: capRoomLog(r.state || null),
         waiters: [],
         streams: [],
-        players: Array.isArray(r.players) ? r.players.map((p) => ({
-          seat: Number(p.seat),
-          name: farmerName(p.name, 'Farmer'),
-          token: p.cpu ? token() : String(p.token || ''),
-          seen: Number(p.seen) || 0,
-          cpu: !!p.cpu,
-          persona: p.persona ? String(p.persona) : null,
-          visitor: p.visitor ? String(p.visitor).slice(0, 64) : null
-        })) : [],
-        spectators: Array.isArray(r.spectators) ? r.spectators.map((p) => ({
-          seat: -1,
-          name: farmerName(p.name, 'Watcher'),
-          token: String(p.token || ''),
-          seen: Number(p.seen) || 0,
-          spectator: true
-        })) : [],
+        players: Array.isArray(r.players) ? r.players.map((p) => {
+          const secrets = restoreSeatSecrets(p, !!p.cpu)
+          return {
+            seat: Number(p.seat),
+            name: farmerName(p.name, 'Farmer'),
+            token: secrets.token,
+            tokenHash: secrets.tokenHash,
+            seen: Number(p.seen) || 0,
+            cpu: !!p.cpu,
+            persona: p.persona ? String(p.persona) : null,
+            visitor: p.visitor ? String(p.visitor).slice(0, 64) : null
+          }
+        }) : [],
+        spectators: Array.isArray(r.spectators) ? r.spectators.map((p) => {
+          const secrets = restoreSeatSecrets(p, false)
+          return {
+            seat: -1,
+            name: farmerName(p.name, 'Watcher'),
+            token: secrets.token,
+            tokenHash: secrets.tokenHash,
+            seen: Number(p.seen) || 0,
+            spectator: true
+          }
+        }) : [],
         hostSeat: Number.isInteger(r.hostSeat) ? r.hostSeat : 0,
         passHash: String(r.passHash || ''),
         turnEndsAt: Number(r.turnEndsAt) || 0,
@@ -661,12 +714,17 @@ function bump(room) {
 }
 
 function memberByToken(room, tok) {
-  return room.players.find((p) => p.token === tok)
-    || (room.spectators || []).find((p) => p.token === tok)
+  const t = String(tok || '').trim().toLowerCase()
+  if (!/^[0-9a-f]{32}$/.test(t)) return null
+  const p = room.players.find((x) => tokenMatches(x, t))
+    || (room.spectators || []).find((x) => tokenMatches(x, t))
+  return claimToken(p, t)
 }
 
 function playerByToken(room, tok) {
-  return room.players.find((p) => p.token === tok)
+  const t = String(tok || '').trim().toLowerCase()
+  if (!/^[0-9a-f]{32}$/.test(t)) return null
+  return claimToken(room.players.find((x) => tokenMatches(x, t)), t)
 }
 
 function ensureHost(room) {
@@ -804,10 +862,9 @@ function beginMatch(room) {
 }
 
 function compactWaiting(room) {
-  const hostTok = (room.players.find((p) => p.seat === room.hostSeat) || {}).token
+  const host = room.players.find((p) => p.seat === room.hostSeat)
   room.players.sort((a, b) => a.seat - b.seat)
   room.players.forEach((p, i) => { p.seat = i })
-  const host = room.players.find((p) => p.token === hostTok)
   room.hostSeat = host ? host.seat : (room.players[0] ? room.players[0].seat : 0)
 }
 
@@ -1067,7 +1124,8 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'Session not found' })
         return
       }
-      const existing = body.token ? memberByToken(room, body.token) : null
+      const seatTok = body.token || readSeatToken(req, room.code)
+      const existing = seatTok ? memberByToken(room, seatTok) : null
       const vid = withVisitor(req)
       if (draining && !existing) {
         json(res, 503, { error: 'This table is restarting. Try again in a moment.' })
